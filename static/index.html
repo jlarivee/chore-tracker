@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#1a1a1a">
+  <link rel="manifest" href="/manifest.json">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <title>Chore Tracker — Larivee House</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body { background: #1a1a1a; font-family: 'DM Sans', sans-serif; color: #e0ddd5; overscroll-behavior: none; }
+    input, textarea, select, button { font-family: inherit; }
+    ::-webkit-scrollbar { display: none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    // ── helpers ──────────────────────────────────────────────────────
+    const getToken = () => localStorage.getItem("chore_token");
+    const setToken = t => { localStorage.setItem("chore_token", t); localStorage.setItem("chore_last", Date.now()); };
+    const clearToken = () => { localStorage.removeItem("chore_token"); localStorage.removeItem("chore_last"); };
+
+    async function api(path, opts = {}) {
+      const h = { "Authorization": `Bearer ${getToken()}` };
+      if (!(opts.body instanceof FormData)) h["Content-Type"] = "application/json";
+      const res = await fetch(path, {
+        ...opts, headers: h,
+        body: opts.body instanceof FormData ? opts.body : (opts.body ? JSON.stringify(opts.body) : undefined),
+      });
+      const data = await res.json();
+      if (res.status === 401) { clearToken(); location.reload(); }
+      if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+      return data;
+    }
+
+    // ── palette ──────────────────────────────────────────────────────
+    const C = {
+      bg: "#1a1a1a", card: "#242424", border: "#333", accent: "#f59e0b",
+      text: "#e0ddd5", muted: "#777", dim: "#444", green: "#22c55e",
+      red: "#ef4444", blue: "#3b82f6", surface: "#1e1e1e",
+    };
+    const mono = "'IBM Plex Mono', monospace";
+    const sans = "'DM Sans', sans-serif";
+    const PRIO = { High: C.red, Medium: C.accent, Low: C.green };
+
+    // ── Lock Screen ──────────────────────────────────────────────────
+    function LockScreen({ onUnlock }) {
+      const [pin, setPin] = useState("");
+      const [error, setError] = useState("");
+      const [shake, setShake] = useState(false);
+      const [loading, setLoading] = useState(false);
+      const [locked, setLocked] = useState(false);
+
+      const submit = async () => {
+        if (loading || !pin.trim()) return;
+        setLoading(true); setError("");
+        try {
+          const r = await fetch("/auth/login", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin: pin.trim() }),
+          }).then(r => r.json());
+          if (r.token) { setToken(r.token); onUnlock(); }
+          else if (r.locked) { setLocked(true); setError(r.error); }
+          else { setError(r.error); setShake(true); setTimeout(() => setShake(false), 500); setPin(""); }
+        } catch { setError("Connection failed"); }
+        setLoading(false);
+      };
+
+      return (
+        <div style={{
+          position: "fixed", inset: 0, background: C.bg, zIndex: 9999,
+          display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+        }}>
+          <div style={{ fontFamily: mono, fontSize: 12, letterSpacing: "0.4em", color: C.muted, marginBottom: 32, textTransform: "uppercase" }}>
+            Larivee House
+          </div>
+          <input
+            type="password" inputMode="numeric" value={pin}
+            onChange={e => setPin(e.target.value)}
+            onKeyDown={e => e.key === "Enter" && submit()}
+            placeholder="• • • • • •" autoFocus
+            style={{
+              width: 220, background: C.card, border: `2px solid ${error ? C.red : C.border}`,
+              borderRadius: 8, color: C.text, padding: "16px 20px", fontSize: 24,
+              textAlign: "center", letterSpacing: "0.3em", fontFamily: mono, outline: "none",
+              animation: shake ? "shake 0.4s" : "none",
+            }}
+          />
+          <button onClick={submit} disabled={loading}
+            style={{
+              marginTop: 16, background: C.accent, border: "none", borderRadius: 8,
+              color: "#000", padding: "12px 40px", fontSize: 14, fontWeight: 700,
+              fontFamily: sans, cursor: "pointer", letterSpacing: "0.06em",
+              textTransform: "uppercase", opacity: loading ? 0.5 : 1,
+            }}>
+            {loading ? "..." : "ENTER"}
+          </button>
+          {error && <div style={{ color: C.red, fontSize: 13, marginTop: 16, fontFamily: mono }}>{error}</div>}
+          <style>{`@keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }`}</style>
+        </div>
+      );
+    }
+
+    // ── Chore Card ───────────────────────────────────────────────────
+    function ChoreCard({ chore, onUpdate, onDelete }) {
+      const [open, setOpen] = useState(false);
+      const isDone = chore.done && ["true","yes","x","✓","done"].includes(chore.done.toLowerCase());
+      const prio = chore.priority || "Medium";
+      const borderColor = PRIO[prio] || C.accent;
+
+      const markDone = async (e) => {
+        e.stopPropagation();
+        await api(`/api/chores/${chore.row}`, { method: "PATCH", body: { done: isDone ? "" : "✓" } });
+        onUpdate();
+      };
+
+      return (
+        <div onClick={() => setOpen(!open)} style={{
+          background: C.card, borderRadius: 10, borderLeft: `4px solid ${borderColor}`,
+          padding: "14px 16px", marginBottom: 8, cursor: "pointer",
+          opacity: isDone ? 0.5 : 1, transition: "all 0.15s",
+        }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 6, flexWrap: "wrap" }}>
+                <span style={{
+                  fontSize: 10, fontFamily: mono, padding: "2px 6px", borderRadius: 4,
+                  background: borderColor + "22", color: borderColor, fontWeight: 600,
+                }}>{prio.toUpperCase()}</span>
+                <span style={{
+                  fontSize: 10, fontFamily: mono, padding: "2px 6px", borderRadius: 4,
+                  background: C.dim + "44", color: C.muted,
+                }}>{chore.room_location || "—"}</span>
+                {chore.diy_or_hire && (
+                  <span style={{
+                    fontSize: 10, fontFamily: mono, padding: "2px 6px", borderRadius: 4,
+                    background: chore.diy_or_hire === "Hire Out" ? C.blue + "22" : C.dim + "44",
+                    color: chore.diy_or_hire === "Hire Out" ? C.blue : C.muted,
+                  }}>{chore.diy_or_hire.toUpperCase()}</span>
+                )}
+              </div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: C.text, lineHeight: 1.4,
+                textDecoration: isDone ? "line-through" : "none" }}>
+                {chore.chore_description || "Untitled chore"}
+              </div>
+              <div style={{ display: "flex", gap: 12, marginTop: 6 }}>
+                {chore.assigned_to && <span style={{ fontSize: 11, color: C.muted }}>→ {chore.assigned_to}</span>}
+                {chore.est_cost && chore.est_cost !== "0" && (
+                  <span style={{ fontSize: 11, color: C.accent, fontFamily: mono }}>${chore.est_cost}</span>
+                )}
+              </div>
+            </div>
+            <button onClick={markDone} style={{
+              width: 28, height: 28, borderRadius: 6, border: `2px solid ${isDone ? C.green : C.border}`,
+              background: isDone ? C.green + "22" : "transparent", cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              color: isDone ? C.green : C.muted, fontSize: 14, flexShrink: 0, marginLeft: 8,
+            }}>{isDone ? "✓" : ""}</button>
+          </div>
+
+          {open && (
+            <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 12 }}>
+              {chore.ai_suggestion && (
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 10, color: C.accent, fontFamily: mono, letterSpacing: "0.08em", marginBottom: 4 }}>AI SUGGESTION</div>
+                  <div style={{ fontSize: 13, color: C.text, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{chore.ai_suggestion}</div>
+                </div>
+              )}
+              {chore.materials_needed && (
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 10, color: C.muted, fontFamily: mono, letterSpacing: "0.08em", marginBottom: 4 }}>MATERIALS</div>
+                  <div style={{ fontSize: 13, color: C.text }}>{chore.materials_needed}</div>
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 12, fontSize: 11, color: C.muted, fontFamily: mono }}>
+                {chore.date_added && <span>Added: {chore.date_added}</span>}
+                {chore.target_date && <span>Due: {chore.target_date}</span>}
+                {chore.source && <span>Via: {chore.source}</span>}
+              </div>
+              {chore.photo_url && (
+                <a href={chore.photo_url} target="_blank" rel="noopener" style={{
+                  display: "inline-block", marginTop: 8, fontSize: 12, color: C.blue,
+                  fontFamily: mono, textDecoration: "none",
+                }}>📷 View Photo →</a>
+              )}
+              <button onClick={(e) => { e.stopPropagation(); onDelete(chore.row); }} style={{
+                display: "block", marginTop: 10, background: "transparent", border: `1px solid ${C.red}33`,
+                borderRadius: 6, color: C.red, padding: "6px 12px", fontSize: 11, cursor: "pointer",
+                fontFamily: mono,
+              }}>DELETE</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // ── Add Chore Sheet ──────────────────────────────────────────────
+    function AddSheet({ onClose, onDone }) {
+      const [tab, setTab] = useState("photo");
+      const [analyzing, setAnalyzing] = useState(false);
+      const [result, setResult] = useState(null);
+      const [form, setForm] = useState({
+        chore_description: "", room_location: "Other", priority: "Medium",
+        assigned_to: "Both", diy_or_hire: "DIY", est_cost: "0", materials_needed: "",
+      });
+      const fileRef = useRef();
+
+      const handlePhoto = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setAnalyzing(true);
+        try {
+          const fd = new FormData();
+          fd.append("photo", file);
+          const r = await fetch("/api/chores/photo", {
+            method: "POST", headers: { "Authorization": `Bearer ${getToken()}` }, body: fd,
+          }).then(r => r.json());
+          if (r.error) throw new Error(r.error);
+          setResult(r);
+          onDone();
+        } catch (err) {
+          alert(`Error: ${err.message}`);
+        }
+        setAnalyzing(false);
+      };
+
+      const submitManual = async () => {
+        await api("/api/chores", { method: "POST", body: form });
+        onDone();
+      };
+
+      const inp = (key, placeholder, type = "text") => (
+        <input value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })}
+          placeholder={placeholder} type={type}
+          style={{
+            width: "100%", background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8,
+            color: C.text, padding: "10px 12px", fontSize: 14, outline: "none", marginBottom: 8,
+          }} />
+      );
+
+      const sel = (key, options) => (
+        <select value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })}
+          style={{
+            width: "100%", background: C.bg, border: `1px solid ${C.border}`, borderRadius: 8,
+            color: C.text, padding: "10px 12px", fontSize: 14, outline: "none", marginBottom: 8,
+            appearance: "none",
+          }}>
+          {options.map(o => <option key={o} value={o}>{o}</option>)}
+        </select>
+      );
+
+      return (
+        <div style={{
+          position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 100,
+          display: "flex", alignItems: "flex-end",
+        }}>
+          <div style={{
+            background: C.card, borderRadius: "16px 16px 0 0", width: "100%",
+            maxHeight: "85vh", overflow: "auto", padding: "20px 16px env(safe-area-inset-bottom, 16px)",
+          }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
+              <div style={{ display: "flex", gap: 0 }}>
+                {["photo", "manual"].map(t => (
+                  <button key={t} onClick={() => setTab(t)} style={{
+                    background: tab === t ? C.accent + "22" : "transparent",
+                    border: "none", borderBottom: tab === t ? `2px solid ${C.accent}` : "2px solid transparent",
+                    color: tab === t ? C.accent : C.muted, padding: "8px 16px", cursor: "pointer",
+                    fontSize: 12, fontFamily: mono, textTransform: "uppercase", letterSpacing: "0.08em",
+                  }}>{t}</button>
+                ))}
+              </div>
+              <button onClick={onClose} style={{ background: "transparent", border: "none", color: C.muted, fontSize: 20, cursor: "pointer" }}>✕</button>
+            </div>
+
+            {analyzing && (
+              <div style={{ textAlign: "center", padding: "60px 0" }}>
+                <div style={{ fontSize: 32, marginBottom: 16, animation: "spin 1.5s linear infinite" }}>⚙️</div>
+                <div style={{ fontFamily: mono, color: C.accent, fontSize: 12, letterSpacing: "0.15em" }}>CLAUDE IS ANALYZING...</div>
+                <style>{`@keyframes spin { from{transform:rotate(0)} to{transform:rotate(360deg)} }`}</style>
+              </div>
+            )}
+
+            {!analyzing && result && (
+              <div style={{ textAlign: "center", padding: "40px 0" }}>
+                <div style={{ fontSize: 32, marginBottom: 8 }}>✅</div>
+                <div style={{ color: C.green, fontFamily: mono, fontSize: 14 }}>CHORE LOGGED</div>
+                <div style={{ color: C.text, fontSize: 14, marginTop: 12 }}>{result.chore_description}</div>
+                <button onClick={onClose} style={{
+                  marginTop: 20, background: C.accent, border: "none", borderRadius: 8,
+                  color: "#000", padding: "12px 32px", fontSize: 14, fontWeight: 700, cursor: "pointer",
+                }}>DONE</button>
+              </div>
+            )}
+
+            {!analyzing && !result && tab === "photo" && (
+              <div onClick={() => fileRef.current?.click()} style={{
+                border: `2px dashed ${C.border}`, borderRadius: 12, padding: "60px 20px",
+                textAlign: "center", cursor: "pointer",
+              }}>
+                <input ref={fileRef} type="file" accept="image/*" capture="environment"
+                  onChange={handlePhoto} style={{ display: "none" }} />
+                <div style={{ fontSize: 48, marginBottom: 12 }}>📸</div>
+                <div style={{ fontFamily: mono, color: C.muted, fontSize: 12, letterSpacing: "0.1em" }}>
+                  TAP TO PHOTOGRAPH THE PROBLEM
+                </div>
+                <div style={{ color: C.dim, fontSize: 11, marginTop: 8 }}>
+                  Claude will analyze it and log the chore automatically
+                </div>
+              </div>
+            )}
+
+            {!analyzing && !result && tab === "manual" && (
+              <div>
+                {inp("chore_description", "What needs fixing?")}
+                {sel("room_location", ["Kitchen","Bathroom","Bedroom","Living Room","Basement","Garage","Yard","Exterior","Other"])}
+                {sel("priority", ["High","Medium","Low"])}
+                {sel("assigned_to", ["Josh","Melanie","Both","Contractor"])}
+                {sel("diy_or_hire", ["DIY","Hire Out","Either"])}
+                {inp("est_cost", "Estimated cost ($)", "number")}
+                {inp("materials_needed", "Materials needed")}
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <button onClick={onClose} style={{
+                    flex: 1, padding: 12, borderRadius: 8, border: `1px solid ${C.border}`,
+                    background: "transparent", color: C.muted, cursor: "pointer", fontSize: 14,
+                  }}>CANCEL</button>
+                  <button onClick={submitManual} style={{
+                    flex: 1, padding: 12, borderRadius: 8, border: "none",
+                    background: C.accent, color: "#000", cursor: "pointer", fontSize: 14, fontWeight: 700,
+                  }}>SAVE</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // ── Main App ─────────────────────────────────────────────────────
+    function App() {
+      const [authed, setAuthed] = useState(false);
+      const [chores, setChores] = useState([]);
+      const [filter, setFilter] = useState("ALL");
+      const [showAdd, setShowAdd] = useState(false);
+      const [loading, setLoading] = useState(true);
+      const lastActivity = useRef(Date.now());
+
+      useEffect(() => {
+        const t = getToken();
+        const last = parseInt(localStorage.getItem("chore_last") || "0");
+        if (t && Date.now() - last < 15 * 60 * 1000) setAuthed(true);
+        else clearToken();
+      }, []);
+
+      useEffect(() => {
+        if (!authed) return;
+        const h = () => { lastActivity.current = Date.now(); localStorage.setItem("chore_last", Date.now()); };
+        const c = setInterval(() => { if (Date.now() - lastActivity.current > 15*60*1000) { clearToken(); setAuthed(false); } }, 30000);
+        window.addEventListener("touchstart", h); window.addEventListener("click", h);
+        return () => { clearInterval(c); window.removeEventListener("touchstart", h); window.removeEventListener("click", h); };
+      }, [authed]);
+
+      const load = useCallback(async () => {
+        setLoading(true);
+        try { const d = await api("/api/chores"); setChores(d.chores || []); }
+        catch {}
+        setLoading(false);
+      }, []);
+
+      useEffect(() => { if (authed) load(); }, [authed, load]);
+
+      if (!authed) return <LockScreen onUnlock={() => setAuthed(true)} />;
+
+      const filtered = chores.filter(c => {
+        const done = c.done && ["true","yes","x","✓","done"].includes((c.done||"").toLowerCase());
+        if (filter === "HIGH") return c.priority === "High" && !done;
+        if (filter === "OPEN") return !done;
+        if (filter === "DONE") return done;
+        return true;
+      });
+
+      const openCount = chores.filter(c => !c.done || !["true","yes","x","✓","done"].includes((c.done||"").toLowerCase())).length;
+      const doneCount = chores.length - openCount;
+      const totalCost = chores.reduce((s, c) => s + (parseFloat(c.est_cost) || 0), 0);
+
+      const delChore = async (row) => {
+        if (!confirm("Delete this chore?")) return;
+        await api(`/api/chores/${row}`, { method: "DELETE" });
+        load();
+      };
+
+      const filters = ["ALL", "HIGH", "OPEN", "DONE"];
+
+      return (
+        <div style={{ minHeight: "100vh", background: C.bg }}>
+          {/* Header */}
+          <div style={{
+            background: C.surface, borderBottom: `1px solid ${C.border}`,
+            padding: "16px 16px 12px", position: "sticky", top: 0, zIndex: 50,
+          }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <div style={{ fontFamily: mono, fontSize: 13, letterSpacing: "0.2em", color: C.accent, fontWeight: 700 }}>
+                LARIVEE HOUSE
+              </div>
+              <div style={{ fontFamily: mono, fontSize: 10, color: C.muted }}>
+                {new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+              </div>
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {filters.map(f => (
+                <button key={f} onClick={() => setFilter(f)} style={{
+                  background: filter === f ? C.accent + "22" : "transparent",
+                  border: `1px solid ${filter === f ? C.accent : C.border}`,
+                  borderRadius: 6, color: filter === f ? C.accent : C.muted,
+                  padding: "4px 10px", fontSize: 11, fontFamily: mono, cursor: "pointer",
+                  letterSpacing: "0.06em",
+                }}>{f}</button>
+              ))}
+            </div>
+          </div>
+
+          {/* Stats */}
+          <div style={{
+            display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 1,
+            background: C.border, margin: "0 0 12px",
+          }}>
+            {[
+              ["TOTAL", chores.length], ["DONE", doneCount],
+              ["OPEN", openCount], ["EST $", totalCost.toFixed(0)],
+            ].map(([l, v]) => (
+              <div key={l} style={{ background: C.surface, padding: "10px 8px", textAlign: "center" }}>
+                <div style={{ fontFamily: mono, fontSize: 20, fontWeight: 700, color: C.text }}>{v}</div>
+                <div style={{ fontFamily: mono, fontSize: 9, color: C.muted, letterSpacing: "0.1em" }}>{l}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* List */}
+          <div style={{ padding: "0 12px 100px" }}>
+            {loading && <div style={{ textAlign: "center", padding: 40, color: C.muted, fontFamily: mono, fontSize: 12 }}>LOADING...</div>}
+            {!loading && filtered.length === 0 && (
+              <div style={{ textAlign: "center", padding: 40, color: C.dim, fontFamily: mono, fontSize: 12 }}>
+                {filter === "ALL" ? "NO CHORES LOGGED YET" : `NO ${filter} CHORES`}
+              </div>
+            )}
+            {filtered.map(c => (
+              <ChoreCard key={c.row} chore={c} onUpdate={load} onDelete={delChore} />
+            ))}
+          </div>
+
+          {/* FAB */}
+          <button onClick={() => setShowAdd(true)} style={{
+            position: "fixed", bottom: 24, right: 20,
+            width: 56, height: 56, borderRadius: 14, border: "none",
+            background: C.accent, color: "#000", fontSize: 28, fontWeight: 700,
+            cursor: "pointer", boxShadow: "0 4px 20px rgba(245,158,11,0.3)",
+            display: "flex", alignItems: "center", justifyContent: "center", zIndex: 40,
+          }}>+</button>
+
+          {showAdd && <AddSheet onClose={() => { setShowAdd(false); }} onDone={() => { setShowAdd(false); load(); }} />}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>

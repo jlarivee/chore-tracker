@@ -1,0 +1,12 @@
+flask
+flask-limiter
+PyJWT
+anthropic
+gspread
+google-auth
+google-api-python-client
+requests
+python-dotenv
+pillow
+pillow-heif
+todoist-api-python
